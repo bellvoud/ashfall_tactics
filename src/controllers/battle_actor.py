@@ -49,13 +49,16 @@ class BattleActor:
         else:
             self.idle_anim = list(sheets.keys())[0] if sheets else "idle"
 
-        # 2. Attack
+        # 2. Default Attack Fallback
         if "attack" in sheets:
-            self.attack_anim = "attack"
+            self.default_attack_anim = "attack"
         elif "attack1" in sheets:
-            self.attack_anim = "attack1"
+            self.default_attack_anim = "attack1"
         else:
-            self.attack_anim = list(sheets.keys())[0] if sheets else "attack"
+            self.default_attack_anim = list(sheets.keys())[0] if sheets else "attack"
+            
+        # Variabel penampung untuk menyimpan animasi serangan aktif saat ini
+        self.current_attack_anim = self.default_attack_anim
 
         # 3. Movement (Run / Walk / Dash)
         self.move_anim = self.idle_anim
@@ -78,7 +81,8 @@ class BattleActor:
         if hasattr(self.character, "animator") and self.character.animator:
             self.anim_set.switch_animator(self.character.animator, self.idle_anim)
 
-    def start_attack(self, target_position: tuple[float, float], on_impact) -> None:
+    # PERBAIKAN: Menambahkan parameter anim_name=None agar bisa diset dinamis
+    def start_attack(self, target_position: tuple[float, float], on_impact, anim_name=None) -> None:
         """Memulai sekuens serangan, mengubah state ke MOVING_IN dengan koreksi jarak."""
         adjusted_target = list(target_position)
         
@@ -90,6 +94,12 @@ class BattleActor:
         self.target_position = adjusted_target
         self.on_impact = on_impact
         self.state = ActorState.MOVING_IN
+        
+        # PERBAIKAN: Cek apakah nama animasi yang dikirim valid/ada di asset sprite sheets
+        if anim_name and anim_name in self.anim_set._sheets:
+            self.current_attack_anim = anim_name
+        else:
+            self.current_attack_anim = self.default_attack_anim
         
         if hasattr(self.character, "animator") and self.character.animator:
             self.anim_set.switch_animator(self.character.animator, self.move_anim)
@@ -107,17 +117,14 @@ class BattleActor:
             anim_def = self.character.animator.animation
             self.hit_duration = anim_def.frame_count * anim_def.frame_duration
         else:
-            # Fallback jika file hit.png tidak ada, set durasi singkat tanpa merusak state pergerakan
             pass
 
     def update(self, dt: float) -> None:
         """Update posisi dan transisi state machine berdasarkan dt (detik)."""
-        # Update sprite animator bawaan karakter jika ada
         if hasattr(self.character, "animator") and self.character.animator:
             self.character.animator.update(dt)
 
         if self.state == ActorState.IDLE:
-            # Tetap di posisi home
             self.position = list(self.home_position)
 
         elif self.state == ActorState.MOVING_IN:
@@ -127,22 +134,20 @@ class BattleActor:
                 self.state = ActorState.ATTACKING
                 self.attack_timer = 0.0
                 
-                # Hitung durasi animasi attack
+                # PERBAIKAN: Memutar animasi dinamis yang sudah disimpan (bisa 'slash', 'heavy_attack', dll)
                 if hasattr(self.character, "animator") and self.character.animator:
-                    self.anim_set.switch_animator(self.character.animator, self.attack_anim)
+                    self.anim_set.switch_animator(self.character.animator, self.current_attack_anim)
                     anim_def = self.character.animator.animation
                     self.attack_duration = anim_def.frame_count * anim_def.frame_duration
                 else:
-                    self.attack_duration = 0.5  # fallback default duration
+                    self.attack_duration = 0.5
 
         elif self.state == ActorState.ATTACKING:
             self.attack_timer += dt
             if self.attack_timer >= self.attack_duration:
-                # Panggil callback impact untuk trigger damage di BattleManager
                 if self.on_impact:
                     self.on_impact()
                 
-                # Mulai bergerak kembali ke home
                 self.state = ActorState.MOVING_BACK
                 if hasattr(self.character, "animator") and self.character.animator:
                     self.anim_set.switch_animator(self.character.animator, self.move_anim)
@@ -156,13 +161,10 @@ class BattleActor:
                     self.anim_set.switch_animator(self.character.animator, self.idle_anim)
 
         elif self.state == ActorState.HIT:
-            # Logika saat sedang animasi terkena hit
             self.hit_timer += dt
-            # Kembalikan perlahan posisi ke home_position jika terdorong
             self._move_towards(self.home_position, dt * 0.5)
             
             if self.hit_timer >= self.hit_duration:
-                # Jika animasi hit selesai, kembalikan karakter ke state IDLE
                 self.state = ActorState.IDLE
                 if hasattr(self.character, "animator") and self.character.animator:
                     self.anim_set.switch_animator(self.character.animator, self.idle_anim)

@@ -12,12 +12,12 @@ class Whirlwind(Skill):
 
     name = "Whirlwind"
     description = "Serangan berputar yang menyapu semua lawan."
-    mana_cost = 0
-    is_aoe = True   # ← AOE flag: skip target choosing
+    cost = 20
+    is_aoe = True
 
     def execute(self, user, target) -> dict:
         """target bisa single karakter atau list karakter (AOE)."""
-        atk = int(user.get_effective_stats().atk * 1.2)
+        atk = int(user.get_effective_stats().atk * 1.25)
         if isinstance(target, list):
             total = 0
             names = []

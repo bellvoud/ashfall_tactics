@@ -11,9 +11,9 @@ class HeavyStrike(Skill):
 
     name = "Heavy Strike"
     description = "Serangan kuat dengan ayunan penuh."
-    mana_cost = 0
+    mana_cost = 10
 
     def execute(self, user, target) -> dict:
-        atk = int(user.get_effective_stats().atk * 1.5) # TODO: tuning
+        atk = int(user.get_effective_stats().atk * 1.5)
         final_damage = target.base_stats.take_damage(atk)
         return {"damage": final_damage, "target": target.name}
