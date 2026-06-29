@@ -3,7 +3,7 @@
 ## Struktur Folder
 
 ```
-rpg_battle_simulator/
+ashfall_tactics/
 ├── assets/
 │   ├── characters/
 │   │   ├── warrior/      <- taruh sprite sheet warrior di sini (idle.png, attack.png, dst)
@@ -32,7 +32,7 @@ rpg_battle_simulator/
 
 ```powershell
 # 1. Masuk ke folder project
-cd rpg_battle_simulator
+cd ashfall_tactics
 
 # 2. Buat virtual environment
 python -m venv venv
