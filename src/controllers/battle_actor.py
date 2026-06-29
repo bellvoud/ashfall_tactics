@@ -1,7 +1,8 @@
 """
 battle_actor.py
-State machine untuk mengatur pergerakan visual karakter saat menyerang:
+State machine untuk mengatur pergerakan visual karakter saat menyerang dan terkena hit:
 IDLE -> MOVING_IN -> ATTACKING -> MOVING_BACK -> IDLE
+        \__ HIT (Interupsi / One-shot) __/
 """
 
 from enum import Enum, auto
@@ -13,6 +14,7 @@ class ActorState(Enum):
     MOVING_IN = auto()
     ATTACKING = auto()
     MOVING_BACK = auto()
+    HIT = auto()
 
 
 class BattleActor:
@@ -33,9 +35,10 @@ class BattleActor:
         self.on_impact = None
         self.attack_timer = 0.0
         self.attack_duration = 0.0
+        
+        self.hit_timer = 0.0
+        self.hit_duration = 0.0
 
-        # Deteksi otomatis nama animasi untuk idle, walk/run/dash, dan attack
-        # dari sheets yang tersedia di anim_set
         sheets = anim_set._sheets
 
         # 1. Idle
@@ -61,18 +64,51 @@ class BattleActor:
                 self.move_anim = move_name
                 break
 
+        # 4. Hit (Deteksi file/animasi hit.png)
+        if "hit" in sheets:
+            self.hit_anim = "hit"
+        elif "take_hit" in sheets:
+            self.hit_anim = "take_hit"
+        elif "damaged" in sheets:
+            self.hit_anim = "damaged"
+        else:
+            self.hit_anim = None
+
         # Set animator awal ke idle
         if hasattr(self.character, "animator") and self.character.animator:
             self.anim_set.switch_animator(self.character.animator, self.idle_anim)
 
     def start_attack(self, target_position: tuple[float, float], on_impact) -> None:
-        """Memulai sekuens serangan, mengubah state ke MOVING_IN."""
-        self.target_position = list(target_position)
+        """Memulai sekuens serangan, mengubah state ke MOVING_IN dengan koreksi jarak."""
+        adjusted_target = list(target_position)
+        
+        if self.home_position[0] < target_position[0]:
+            adjusted_target[0] -= 80.0
+        else:
+            adjusted_target[0] += 80.0
+
+        self.target_position = adjusted_target
         self.on_impact = on_impact
         self.state = ActorState.MOVING_IN
         
         if hasattr(self.character, "animator") and self.character.animator:
             self.anim_set.switch_animator(self.character.animator, self.move_anim)
+
+    def trigger_hit(self) -> None:
+        """Memicu karakter untuk memutar animasi hit saat menerima damage."""
+        if self.hit_anim and hasattr(self.character, "animator") and self.character.animator:
+            self.state = ActorState.HIT
+            self.hit_timer = 0.0
+            
+            self.anim_set.switch_animator(self.character.animator, self.hit_anim)
+            
+            self.character.animator.current_frame = 0
+            self.character.animator.timer = 0.0
+            anim_def = self.character.animator.animation
+            self.hit_duration = anim_def.frame_count * anim_def.frame_duration
+        else:
+            # Fallback jika file hit.png tidak ada, set durasi singkat tanpa merusak state pergerakan
+            pass
 
     def update(self, dt: float) -> None:
         """Update posisi dan transisi state machine berdasarkan dt (detik)."""
@@ -115,6 +151,18 @@ class BattleActor:
             self._move_towards(self.home_position, dt)
             if self._has_reached(self.home_position):
                 self.position = list(self.home_position)
+                self.state = ActorState.IDLE
+                if hasattr(self.character, "animator") and self.character.animator:
+                    self.anim_set.switch_animator(self.character.animator, self.idle_anim)
+
+        elif self.state == ActorState.HIT:
+            # Logika saat sedang animasi terkena hit
+            self.hit_timer += dt
+            # Kembalikan perlahan posisi ke home_position jika terdorong
+            self._move_towards(self.home_position, dt * 0.5)
+            
+            if self.hit_timer >= self.hit_duration:
+                # Jika animasi hit selesai, kembalikan karakter ke state IDLE
                 self.state = ActorState.IDLE
                 if hasattr(self.character, "animator") and self.character.animator:
                     self.anim_set.switch_animator(self.character.animator, self.idle_anim)

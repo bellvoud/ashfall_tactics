@@ -10,19 +10,18 @@ Catatan: AttackCombo.png frame-nya identik dengan gabungan Attack.png (4 frame)
 bukan animasi unik baru -- boleh dipakai sebagai skill ultimate/combo opsional,
 atau diabaikan kalau attack1 & attack2 dianggap cukup.
 
-Soldier.png (asset sebelumnya) SUDAH DI-DROP, tidak dipakai lagi.
 """
 
-WARRIOR_CELL_SIZE = (120, 80)  # (width, height) dalam px, sama untuk semua animasi
+WARRIOR_CELL_SIZE = (120, 80)  # (width, height) dalam px
 
 WARRIOR_ANIMATIONS = {
     "idle":         {"file": "Idle.png",        "frame_count": 10},
     "attack1":      {"file": "Attack.png",       "frame_count": 4},
-    "attack2":      {"file": "Attack2.png",      "frame_count": 6},
-    "attack_combo": {"file": "AttackCombo.png",  "frame_count": 10},  # opsional, lihat catatan di atas
+    "heavy":        {"file": "Attack2.png",      "frame_count": 6},
+    "slash":        {"file": "AttackCombo.png",  "frame_count": 10},
     "dash":         {"file": "Dash.png",         "frame_count": 2},
     "death":        {"file": "Death.png",        "frame_count": 10},
-    "hit":          {"file": "Hit.png",          "frame_count": 1},   # cuma 1 frame statis
+    "hit":          {"file": "Hit.png",          "frame_count": 1},
 }
 
 # --- Musuh ---

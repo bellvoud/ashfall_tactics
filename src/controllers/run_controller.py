@@ -1,6 +1,7 @@
 """
 run_controller.py
-Mengelola alur permainan (Run) roguelike.
+Mengelola alur permainan (Run) roguelike dengan batas 3 lantai.
+Mendukung mekanik Potion, Peningkatan Max Cost tiap lantai, dan Validasi Cost Skill.
 """
 
 from enum import Enum, auto
@@ -15,7 +16,6 @@ from models.enemies.goblin import Goblin
 from models.enemies.mushroom import Mushroom
 from models.enemies.skeleton import Skeleton
 from models.skills import Slash
-from controllers.map_generator import get_act
 from models.map_node import NodeType
 from .map_generator import generate_floor
 from .battle_manager import BattleManager
@@ -36,6 +36,8 @@ from views.animation_config import (
     SKELETON_ANIMATIONS,
     SKELETON_CELL_SIZE,
 )
+from views.effect_player import EffectPlayer
+from views.sfx_manager   import SFXManager
 
 
 class RunState(Enum):
@@ -62,6 +64,7 @@ _COLOR_WHITE     = (230, 230, 230)
 _COLOR_DIM       = (140, 140, 140)
 _COLOR_HIGHLIGHT = (80, 180, 255)
 _COLOR_RED_SOFT  = (200, 80, 80)
+_COLOR_PURPLE    = (180, 100, 255)
 
 # Registry semua enemy
 _ENEMY_REGISTRY = [
@@ -84,9 +87,59 @@ _TREASURE_UPGRADES = [
     {"stat": "crit_rate", "amount": 0.05, "label": "CRIT +5%"},
 ]
 
+_EFFECT_CONFIG = {
+    "warrior_attack":       ("warrior_attack",        64,  64, 2.0, 2), 
+    "warrior_slash":        ("warrior_slash",         64,  64, 2.0, 0),
+    "warrior_heavy_attack": ("warrior_heavy_attack",  64,  64, 2.0, 0),
+    "warrior_whirlwind":    ("warrior_whirlwind",     64,  64, 2.5, 0),
+    "warrior_heal":         ("warrior_heal",          64,  64, 2.0, 0),
+    "goblin_attack":        ("goblin_attack",         64,  64, 2.0, 0),
+    "skeleton_attack":      ("skeleton_attack",       64,  64, 2.0, 0),
+    "mushroom_attack":      ("mushroom_attack",       64,  64, 2.0, 0),
+    "mushroom_skill":       ("mushroom_skill",        64,  64, 2.0, 0),
+    "flying_creature_peck": ("flying_creature_peck",  64,  64, 2.0, 0),
+}
+
+# Daftar Cost untuk masing-masing skill pemain
+_SKILL_COSTS = {
+    "slash": 15,
+    "whirlwind": 20,
+    "heavy attack": 10,
+    "heavy_attack": 10
+}
+
+
+def _resolve_effect_key(attacker, skill) -> str | None:
+    skill_name = skill.name.lower() if skill is not None else None
+
+    if isinstance(attacker, Warrior):
+        if skill_name is None:
+            return "warrior_attack"
+        if "slash" in skill_name:
+            return "warrior_slash"
+        if "heavy" in skill_name:
+            return "warrior_heavy_attack"
+        if "whirlwind" in skill_name:
+            return "warrior_whirlwind"
+        if "heal" in skill_name:
+            return "warrior_heal"
+        return "warrior_attack"
+
+    if isinstance(attacker, Goblin):
+        return "goblin_attack"
+    if isinstance(attacker, Skeleton):
+        return "skeleton_attack"
+    if isinstance(attacker, Mushroom):
+        if skill_name is not None and "spore" in skill_name:
+            return "mushroom_skill"
+        return "mushroom_attack"
+    if isinstance(attacker, FlyingCreature):
+        return "flying_creature_peck"
+
+    return None
+
 
 def _spawn_random_enemies(asset_dir: str, count: int) -> list:
-    """Spawn sejumlah count musuh secara acak. Return list of (enemy, anim_set)."""
     result  = []
     chosen  = random.choices(_ENEMY_REGISTRY, k=count)
     for folder, base_name, EnemyClass, cell_size, animations in chosen:
@@ -124,10 +177,8 @@ class RunController:
         self.floor_map    = None
 
         self.run_stats = {"floor_reached": 1, "enemies_defeated": 0}
-
-        # Best run dimuat dari disk saat pertama kali dibuka
-        self._best_run:    dict | None = load_best_run()
-        self._is_new_best: bool        = False
+        self._best_run    = load_best_run()
+        self._is_new_best = False
 
         self.battle_manager  = None
         self.combat_state    = None
@@ -142,19 +193,35 @@ class RunController:
         self.reward_choices          = []
         self.current_reward_character = None
 
-        self.notification = None
+        self.effect_player = EffectPlayer(asset_dir)
+        self.sfx           = SFXManager(asset_dir)
+        self.notification  = None
 
-    # ------------------------------------------------------------------ #
-    #  Reset                                                               #
-    # ------------------------------------------------------------------ #
+        # --- BGM ---
+        self._current_bgm = None
+        self._play_bgm("title")
+
+    def _play_bgm(self, name: str) -> None:
+        if self._current_bgm == name:
+            return
+        self._current_bgm = name
+        path = f"{self.asset_dir}/bgm/{name}.wav"
+        pygame.mixer.music.load(path)
+        pygame.mixer.music.set_volume(0.5)
+        pygame.mixer.music.play(-1)
 
     def _reset_run(self) -> None:
         self.player = Warrior("Conan")
         self.player.learn_skill(Slash())
+        
+        # --- MEKANIK BARU: POTION & SKILL COST ---
+        self.player.potions = 2
+        self.player.current_cost = 0
+        self.player.max_cost = 100
+        
         self.floor_number = 1
         self.floor_map    = generate_floor(self.floor_number)
         self.run_stats    = {"floor_reached": 1, "enemies_defeated": 0}
-
         self.battle_manager  = None
         self.combat_state    = None
         self.actors          = {}
@@ -166,10 +233,7 @@ class RunController:
         self.reward_choices  = []
         self.current_reward_character = None
         self.notification    = None
-
-    # ------------------------------------------------------------------ #
-    #  Loop utama                                                          #
-    # ------------------------------------------------------------------ #
+        self._current_bgm    = None
 
     def run(self) -> None:
         running = True
@@ -193,9 +257,18 @@ class RunController:
 
         pygame.quit()
 
-    # ------------------------------------------------------------------ #
-    #  Main Menu                                                           #
-    # ------------------------------------------------------------------ #
+    def _play_effect_and_sfx(self, effect_key: str, x: int, y: int) -> None:
+        if effect_key in _EFFECT_CONFIG:
+            name, fw, fh, scale, row_index = _EFFECT_CONFIG[effect_key]
+            self.effect_player.play(name, x, y, fw, fh, scale=scale, row=row_index)
+        self.sfx.play(effect_key)
+
+    def _play_attack_effect(self, attacker, skill, target_pos: tuple) -> None:
+        effect_key = _resolve_effect_key(attacker, skill)
+        if effect_key is not None:
+            x = int(target_pos[0])
+            y = int(target_pos[1]) - 60
+            self._play_effect_and_sfx(effect_key, x, y)
 
     def _handle_main_menu_events(self) -> bool:
         for event in pygame.event.get():
@@ -212,6 +285,7 @@ class RunController:
                     if self.main_menu_index == 0:
                         self._reset_run()
                         self.state = RunState.MAP
+                        self._play_bgm("explore")
                     else:
                         return False
         return True
@@ -226,7 +300,7 @@ class RunController:
         font_hint  = pygame.font.SysFont("monospace", 14)
 
         title_surf = font_title.render("RPG Battle Simulator", True, _COLOR_TITLE)
-        sub_surf   = font_sub.render("- Roguelike Run -", True, _COLOR_DIM)
+        sub_surf   = font_sub.render("- 3 Lantai Roguelike Run -", True, _COLOR_DIM)
         self.screen.blit(title_surf, title_surf.get_rect(centerx=sw // 2, centery=sh // 3 - 20))
         self.screen.blit(sub_surf,   sub_surf.get_rect(centerx=sw // 2,   centery=sh // 3 + 30))
 
@@ -239,11 +313,9 @@ class RunController:
         hint = font_hint.render("Up/Down  navigasi    Enter  pilih    Esc  keluar", True, _COLOR_DIM)
         self.screen.blit(hint, hint.get_rect(centerx=sw // 2, bottom=sh - 20))
 
-        # ---- Kotak Best Run (pojok kanan bawah) ----
         if self._best_run is not None:
             font_best_title = pygame.font.SysFont("monospace", 13, bold=True)
             font_best_val   = pygame.font.SysFont("monospace", 13)
-
             _COLOR_GOLD = (220, 180, 80)
             _COLOR_BOX  = (30, 30, 50)
 
@@ -257,18 +329,14 @@ class RunController:
             box_x = sw - box_w - 16
             box_y = sh - box_h - 36
 
-            # Background kotak
             box_surf = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
             box_surf.fill((*_COLOR_BOX, 200))
             self.screen.blit(box_surf, (box_x, box_y))
-            pygame.draw.rect(self.screen, _COLOR_GOLD,
-                             (box_x, box_y, box_w, box_h), 1)
+            pygame.draw.rect(self.screen, _COLOR_GOLD, (box_x, box_y, box_w, box_h), 1)
 
-            # Baris judul
             title_s = font_best_title.render("🏆  BEST RUN", True, _COLOR_GOLD)
             self.screen.blit(title_s, (box_x + 8, box_y + 6))
 
-            # Baris stats
             row_y = box_y + 26
             for label, value in lines[1:]:
                 lbl_s = font_best_val.render(label, True, _COLOR_DIM)
@@ -276,13 +344,8 @@ class RunController:
                 self.screen.blit(lbl_s, (box_x + 8,          row_y))
                 self.screen.blit(val_s, (box_x + box_w - val_s.get_width() - 8, row_y))
                 row_y += 18
-        # --------------------------------------------
 
         pygame.display.flip()
-
-    # ------------------------------------------------------------------ #
-    #  Map                                                                 #
-    # ------------------------------------------------------------------ #
 
     def _handle_map_events(self) -> bool:
         for event in pygame.event.get():
@@ -292,6 +355,7 @@ class RunController:
                 if event.key == pygame.K_ESCAPE:
                     self.state = RunState.MAIN_MENU
                     self.main_menu_index = 0
+                    self._play_bgm("title")
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if event.button == 1:
                     clicked_node = self.map_renderer.handle_click(self.floor_map, event.pos)
@@ -341,64 +405,55 @@ class RunController:
 
     def _draw_map_screen(self) -> None:
         self.map_renderer.draw_map(self.floor_map)
-
-        # Label babak (Act) di pojok kiri atas
-        act = get_act(self.floor_number)
-        act_labels = {1: "Babak 1 — Awal Petualangan", 2: "Babak 2 — Bahaya Meningkat", 3: "Babak 3 — Neraka Penuh"}
-        act_colors = {1: (120, 220, 120), 2: (220, 180, 80), 3: (220, 80, 80)}
-        font_act = pygame.font.SysFont("monospace", 15, bold=True)
-        act_text = f"Lantai {self.floor_number}  |  {act_labels[act]}"
-        act_surf = font_act.render(act_text, True, act_colors[act])
-        self.screen.blit(act_surf, (16, 14))
+        
+        font_act = pygame.font.SysFont("monospace", 16, bold=True)
+        act_text = f"Lantai {self.floor_number} / 3"
+        
+        floor_colors = {1: (120, 220, 120), 2: (220, 180, 80), 3: (220, 80, 80)}
+        text_color = floor_colors.get(self.floor_number, (230, 230, 230))
+        
+        act_surf = font_act.render(act_text, True, text_color)
+        
+        sw = self.screen.get_width()
+        sh = self.screen.get_height()
+        act_rect = act_surf.get_rect(centerx=sw // 2, bottom=sh - 20)
+        self.screen.blit(act_surf, act_rect)
 
         if self.notification and pygame.time.get_ticks() < self.notification["until"]:
-            draw_notification(self.screen, self.notification["text"],
-                              80, self.screen.get_height() - 80)
+            draw_notification(self.screen, self.notification["text"], 80, self.screen.get_height() - 80)
         pygame.display.flip()
 
-    # ------------------------------------------------------------------ #
-    #  Battle                                                              #
-    # ------------------------------------------------------------------ #
-
     def _start_combat(self, node) -> None:
-        """Setup battle: random background + random 1-4 musuh dengan scaling per Act."""
-        # Random background tiap battle
         self.battle_renderer.randomize_background()
-
         sw = self.screen.get_width()
         sh = self.screen.get_height()
 
         player_y = sh - 180
         enemy_y  = sh - 180
 
-        # Setup player
         warrior_dir = f"{self.asset_dir}/characters/warrior"
         anim_set_w  = AnimationSet(warrior_dir, WARRIOR_CELL_SIZE[0], WARRIOR_CELL_SIZE[1], WARRIOR_ANIMATIONS)
         self.player.animator = anim_set_w.get_animator("idle", frame_duration=0.12)
         player_actor = BattleActor(self.player, (200, player_y), anim_set_w, move_speed=700.0)
 
-        # Jumlah musuh: BOSS = 1, BATTLE = random sesuai act
-        act = get_act(self.floor_number)
         if node.node_type == NodeType.BOSS:
             enemy_count = 1
-        elif act == 1:
-            enemy_count = random.randint(1, 2)   # Act 1: 1-2 musuh lemah
-        elif act == 2:
-            enemy_count = random.randint(2, 3)   # Act 2: 2-3 musuh sedang
+        elif self.floor_number == 1:
+            enemy_count = random.randint(1, 2)
+        elif self.floor_number == 2:
+            enemy_count = random.randint(2, 3)
         else:
-            enemy_count = random.randint(3, 4)   # Act 3: 3-4 musuh kuat
+            enemy_count = random.randint(3, 4)
 
-        # Spawn musuh acak dengan stat scaling per act
         spawned  = _spawn_random_enemies(self.asset_dir, enemy_count)
         enemies  = []
         self.actors = {self.player: player_actor}
 
-        # Terapkan stat multiplier berdasarkan act
-        _STAT_SCALE = {1: 1.0, 2: 1.5, 3: 2.2}
-        scale = _STAT_SCALE.get(act, 1.0)
-        # Boss tambah bonus scale
+        _FLOOR_SCALE = {1: 1.0, 2: 1.6, 3: 2.4}
+        scale = _FLOOR_SCALE.get(self.floor_number, 1.0)
+        
         if node.node_type == NodeType.BOSS:
-            scale *= 1.4
+            scale *= 1.3
 
         for enemy, _ in spawned:
             if scale != 1.0:
@@ -408,7 +463,6 @@ class RunController:
                 s.atk     = int(s.atk     * scale)
                 s.defense = int(s.defense * scale)
 
-        # Posisi musuh: spread dari kanan ke kiri
         spacing = min(140, 420 // max(enemy_count, 1))
         base_x  = sw - 160
 
@@ -422,9 +476,15 @@ class RunController:
         self.battle_manager.start_battle()
 
         self.combat_state  = CombatState.DECIDING_TURN
-        self.state         = RunState.BATTLE
         self.active_actor  = None
         self.selected_index = 0
+
+        if node.node_type == NodeType.BOSS:
+            self._play_bgm("boss")
+        else:
+            self._play_bgm("battle")
+
+        self.state = RunState.BATTLE
 
     def _handle_battle_events(self) -> bool:
         for event in pygame.event.get():
@@ -443,18 +503,49 @@ class RunController:
                     elif event.key == pygame.K_DOWN:
                         self.selected_index = (self.selected_index + 1) % len(self.menu_options)
                     elif event.key == pygame.K_RETURN:
-                        self.chosen_skill = (None if self.selected_index == 0
-                                            else self.player.active_skills[self.selected_index - 1])
+                        # Opsi 0 = Normal Attack, Opsi Terakhir = Minum Potion
+                        if self.selected_index == 0:
+                            self.chosen_skill = None
+                        elif self.selected_index == len(self.menu_options) - 1:
+                            # --- AKSI MINUM POTION ---
+                            if self.player.potions > 0:
+                                self.player.potions -= 1
+                                healed = self.player.base_stats.heal(int(self.player.base_stats.max_hp * 0.4)) # Pulihkan 40% HP
+                                self.battle_manager._log(f"{self.player.name} meminum Potion dan pulih {healed} HP!")
+                                self._play_effect_and_sfx("warrior_heal", int(self.actors[self.player].position[0]), int(self.actors[self.player].position[1]) - 60)
+                                self.battle_manager.advance_turn_queue()
+                                self.combat_state = CombatState.DECIDING_TURN
+                            else:
+                                self.battle_manager._log("Potion habis!")
+                            return True
+                        else:
+                            # Opsi Skill
+                            skill = self.player.active_skills[self.selected_index - 1]
+                            cost = _SKILL_COSTS.get(skill.name.lower(), 0)
+                            
+                            # Validasi Cost kecukupan Energy
+                            if self.player.current_cost < cost:
+                                self.battle_manager._log(f"Cost tidak cukup untuk {skill.name}! (Butuh {cost} Cost)")
+                                return True
+                            
+                            self.chosen_skill = skill
+
                         alive_enemies = [e for e in self.battle_manager.enemies if e.is_alive()]
                         if not alive_enemies:
                             return True
 
-                        # Skill AOE (Whirlwind): langsung eksekusi, skip target choosing
                         if self.chosen_skill is not None and getattr(self.chosen_skill, "is_aoe", False):
-                            aoe_targets = alive_enemies
+                            aoe_targets  = alive_enemies
+                            chosen_skill = self.chosen_skill
+                            first_target = aoe_targets[0]
+                            target_pos   = self.actors[first_target].home_position
 
-                            def on_aoe_impact(s=self.chosen_skill, targets=aoe_targets):
-                                # Eksekusi AOE ke semua musuh sekaligus
+                            # Kurangi cost skill
+                            cost = _SKILL_COSTS.get(chosen_skill.name.lower(), 0)
+                            self.player.current_cost -= cost
+
+                            def on_aoe_impact(s=chosen_skill, targets=aoe_targets, pos=target_pos):
+                                self._play_attack_effect(self.player, s, pos)
                                 total_dmg = 0
                                 names = []
                                 for t in targets:
@@ -462,18 +553,15 @@ class RunController:
                                         res = s.execute(self.player, [t])
                                         total_dmg += res.get("damage", 0)
                                         names.append(t.name)
-                                # Log satu baris ringkas
-                                self.battle_manager._log(
-                                    f"{self.player.name} [{s.name}] → {total_dmg} dmg ke {', '.join(names)}"
-                                )
+                                        if t in self.actors:
+                                            self.actors[t].trigger_hit()
+
+                                self.battle_manager._log(f"{self.player.name} [{s.name}] → {total_dmg} dmg ke {', '.join(names)}")
                                 for t in targets:
                                     if not t.is_alive():
                                         self.battle_manager._log(f"  {t.name} KALAH!")
 
-                            # Animasi serang ke musuh pertama (representatif)
-                            first_target = alive_enemies[0]
-                            self.actors[self.player].start_attack(
-                                self.actors[first_target].home_position, on_aoe_impact)
+                            self.actors[self.player].start_attack(target_pos, on_aoe_impact)
                             self.active_actor = self.actors[self.player]
                             self.combat_state = CombatState.ANIMATING
                         else:
@@ -487,13 +575,26 @@ class RunController:
                     elif event.key == pygame.K_DOWN:
                         self.target_index = (self.target_index + 1) % len(alive_enemies)
                     elif event.key == pygame.K_RETURN:
-                        target = alive_enemies[self.target_index]
+                        target       = alive_enemies[self.target_index]
+                        target_pos   = self.actors[target].home_position
+                        chosen_skill = self.chosen_skill
 
-                        def on_player_impact(t=target, s=self.chosen_skill):
+                        # Atur penambahan/pengurangan Cost
+                        if chosen_skill is None:
+                            # Attack normal menambah cost 10
+                            self.player.current_cost = min(self.player.max_cost, self.player.current_cost + 10)
+                        else:
+                            # Menggunakan skill mengurangi cost
+                            cost = _SKILL_COSTS.get(chosen_skill.name.lower(), 0)
+                            self.player.current_cost -= cost
+
+                        def on_player_impact(t=target, s=chosen_skill, pos=target_pos):
+                            self._play_attack_effect(self.player, s, pos)
                             self.battle_manager.execute_action(self.player, s, t)
+                            if t in self.actors:
+                                self.actors[t].trigger_hit()
 
-                        self.actors[self.player].start_attack(
-                            self.actors[target].home_position, on_player_impact)
+                        self.actors[self.player].start_attack(target_pos, on_player_impact)
                         self.active_actor = self.actors[self.player]
                         self.combat_state = CombatState.ANIMATING
 
@@ -507,13 +608,13 @@ class RunController:
                             chosen = self.reward_choices[self.selected_index]
                             self.current_reward_character.learn_skill(chosen)
                         self._start_next_reward()
-
         return True
 
     def _update_battle_logic(self, dt: float) -> None:
         if self.battle_manager is None:
             return
 
+        self.effect_player.update(dt)
         for char, actor in self.actors.items():
             char.position = actor.position
         for actor in self.actors.values():
@@ -526,7 +627,8 @@ class RunController:
             if winner is not None:
                 self.combat_state = CombatState.BATTLE_OVER
             elif current_unit == self.player:
-                self.menu_options  = ["Attack"] + [s.name for s in self.player.active_skills]
+                # Susun ulang menu aksi agar memuat informasi Potion
+                self.menu_options  = ["Attack"] + [f"{s.name} ({_SKILL_COSTS.get(s.name.lower(), 0)} C)" for s in self.player.active_skills] + [f"Gunakan Potion ({self.player.potions} sisa)"]
                 self.selected_index = 0
                 self.combat_state  = CombatState.PLAYER_CHOOSING
             elif current_unit is not None:
@@ -539,13 +641,16 @@ class RunController:
                 self.combat_state = CombatState.ENEMY_ACTING
 
         elif self.combat_state == CombatState.ENEMY_ACTING:
-            skill = current_unit.active_skills[0] if current_unit.active_skills else None
+            skill      = current_unit.active_skills[0] if current_unit.active_skills else None
+            target_pos = self.actors[self.player].home_position
 
-            def on_enemy_impact(u=current_unit, s=skill):
+            def on_enemy_impact(u=current_unit, s=skill, pos=target_pos):
+                self._play_attack_effect(u, s, pos)
                 self.battle_manager.execute_action(u, s, self.player)
+                if self.player in self.actors:
+                    self.actors[self.player].trigger_hit()
 
-            self.actors[current_unit].start_attack(
-                self.actors[self.player].home_position, on_enemy_impact)
+            self.actors[current_unit].start_attack(target_pos, on_enemy_impact)
             self.active_actor = self.actors[current_unit]
             self.combat_state = CombatState.ANIMATING
 
@@ -563,17 +668,17 @@ class RunController:
             self.battle_manager._log_footer(winner)
 
             if winner == "party":
+                self._play_bgm("win")
                 self.run_stats["enemies_defeated"] += len(self.battle_manager.enemies)
                 self.reward_queue = list(self.battle_manager.party)
                 self._start_next_reward()
             else:
+                self._play_bgm("lose")
                 self.run_stats["floor_reached"] = self.floor_number
                 self.battle_manager = None
                 self.actors = {}
-                # --- Simpan run & cek apakah best run baru ---
                 self._is_new_best = save_run(self.run_stats)
                 self._best_run    = load_best_run()
-                # ---------------------------------------------
                 self.state  = RunState.GAME_OVER
 
         elif self.combat_state == CombatState.REWARD_CHOOSING:
@@ -581,7 +686,6 @@ class RunController:
 
     def _start_next_reward(self) -> None:
         from .reward_generator import generate_skill_choices
-
         while self.reward_queue:
             character = self.reward_queue.pop(0)
             choices   = generate_skill_choices(character, n=3)
@@ -592,80 +696,74 @@ class RunController:
                 self.selected_index  = 0
                 self.combat_state    = CombatState.REWARD_CHOOSING
                 return
-
         self._finalize_battle_win()
 
     def _finalize_battle_win(self) -> None:
         if self.floor_map.current_node:
             self.floor_map.current_node.is_completed = True
-
+            
         if self.floor_map.current_node and self.floor_map.current_node.node_type == NodeType.BOSS:
-            self.floor_number += 1
-            self.run_stats["floor_reached"] = self.floor_number
-            self.floor_map = generate_floor(self.floor_number)
+            if self.floor_number >= 3:
+                self.run_stats["floor_reached"] = 3
+                self.battle_manager = None
+                self.actors = {}
+                self._is_new_best = save_run(self.run_stats)
+                self._best_run    = load_best_run()
+                self.state  = RunState.GAME_OVER
+                return
+            else:
+                # --- NAIK LANTAI: TAMBAH 50 MAX COST ---
+                self.floor_number += 1
+                self.player.max_cost += 50
+                self.player.current_cost = 0 # reset cost atau biarkan akumulatif sesuai preferensi desainer
+                
+                self.run_stats["floor_reached"] = self.floor_number
+                self.floor_map = generate_floor(self.floor_number)
 
+        self._play_bgm("explore")
         self.state          = RunState.MAP
         self.battle_manager = None
         self.actors         = {}
 
     def _draw_battle_screen(self) -> None:
         self.screen.fill((0, 0, 0))
-
         enemies = self.battle_manager.enemies
         self.battle_renderer.draw_battle([self.player], enemies)
+        self.effect_player.draw(self.screen)
 
         sw = self.screen.get_width()
         sh = self.screen.get_height()
 
-        # HP bar player
+        # Render status HP Bar bawaan
         draw_hp_bar(self.screen, self.player, 80, 80)
-
-        # HP bar musuh
         for i, enemy in enumerate(enemies):
             draw_hp_bar(self.screen, enemy, sw - 230, 80 + i * 50)
 
-        # Menu aksi
+        # --- TAMPILAN TEXT BARU: COST / ENERGY INFO ---
+        font_cost = pygame.font.SysFont("monospace", 14, bold=True)
+        cost_text = f"Cost: {self.player.current_cost} / {self.player.max_cost}"
+        cost_surf = font_cost.render(cost_text, True, _COLOR_PURPLE)
+        self.screen.blit(cost_surf, (80, 115))
+
         if self.combat_state == CombatState.PLAYER_CHOOSING:
-            draw_menu(self.screen, self.menu_options, self.selected_index,
-                    80, sh - 180)
-
-        # Menu pilih target
+            draw_menu(self.screen, self.menu_options, self.selected_index, 80, sh - 180)
         elif self.combat_state == CombatState.TARGET_CHOOSING:
-            alive_enemies = [e for e in self.battle_manager.enemies if e.is_alive()]
+            alive_enemies  = [e for e in self.battle_manager.enemies if e.is_alive()]
             target_options = [e.name for e in alive_enemies]
-            draw_menu(self.screen, target_options, self.target_index,
-                    80, sh - 180, title="Pilih Target:")
-
-        # Reward menu
+            draw_menu(self.screen, target_options, self.target_index, 80, sh - 180, title="Pilih Target:")
         elif self.combat_state == CombatState.REWARD_CHOOSING:
             title = f"{self.current_reward_character.name} belajar skill baru:"
-            draw_menu(self.screen, self.menu_options, self.selected_index,
-                    sw // 2 - 140, sh // 2 - 60, title=title)
+            draw_menu(self.screen, self.menu_options, self.selected_index, sw // 2 - 140, sh // 2 - 60, title=title)
 
-        # Battle log
-        menu_top = sh - 190
-        log_bottom = sh - 60
+        menu_top         = sh - 190
+        log_bottom       = sh - 60
         fixed_log_height = log_bottom - menu_top
+        menu_right_edge  = 80 - 15 + 200 + 10
+        log_x            = menu_right_edge
+        log_width        = sw - log_x - 10
 
-        menu_right_edge = 80 - 15 + 200 + 10
-        log_x = menu_right_edge
-        log_width = sw - log_x - 10
-
-        draw_battle_log(
-            self.screen,
-            self.battle_manager.log_lines,
-            x=log_x,
-            y=log_bottom,
-            width=log_width,
-            fixed_height=fixed_log_height,
-            max_lines=10,
-        )
-
+        draw_battle_log(self.screen, self.battle_manager.log_lines, x=log_x, y=log_bottom, width=log_width, fixed_height=fixed_log_height, max_lines=10)
         pygame.display.flip()
-
-    # ------------------------------------------------------------------ #
-    #  Game Over                                                           #
-    # ------------------------------------------------------------------ #
 
     def _handle_game_over_events(self) -> bool:
         for event in pygame.event.get():
@@ -677,6 +775,7 @@ class RunController:
                 elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                     self.state = RunState.MAIN_MENU
                     self.main_menu_index = 0
+                    self._play_bgm("title")
         return True
 
     def _draw_game_over_screen(self) -> None:
@@ -689,22 +788,24 @@ class RunController:
         font_hint   = pygame.font.SysFont("monospace", 14)
         font_best   = pygame.font.SysFont("monospace", 14)
         font_banner = pygame.font.SysFont("serif",     22, bold=True)
-
         _COLOR_GOLD = (220, 180, 80)
 
-        # Judul
-        title_surf = font_title.render("GAME OVER", True, _COLOR_RED_SOFT)
+        if self.player.is_alive():
+            title_text = "RUN SELESAI (MENANG!)"
+            title_color = (120, 220, 120)
+        else:
+            title_text = "GAME OVER"
+            title_color = _COLOR_RED_SOFT
+
+        title_surf = font_title.render(title_text, True, title_color)
         self.screen.blit(title_surf, title_surf.get_rect(centerx=sw // 2, centery=sh // 4))
 
-        pygame.draw.line(self.screen, _COLOR_DIM,
-                         (sw // 4, sh // 4 + 50), (sw * 3 // 4, sh // 4 + 50), 1)
+        pygame.draw.line(self.screen, _COLOR_DIM, (sw // 4, sh // 4 + 50), (sw * 3 // 4, sh // 4 + 50), 1)
 
-        # Stats run
         stats_items = [
-            ("Lantai Tercapai",  str(self.run_stats["floor_reached"])),
+            ("Lantai Maksimal",  str(self.run_stats["floor_reached"])),
             ("Musuh Dikalahkan", str(self.run_stats["enemies_defeated"])),
         ]
-        col_label_x = sw // 2 - 20
         col_value_x = sw // 2 + 160
         start_y     = sh // 2 - 30
 
@@ -715,13 +816,10 @@ class RunController:
             self.screen.blit(lbl, lbl.get_rect(midright=(col_value_x - 20, y)))
             self.screen.blit(val, val.get_rect(midleft=(col_value_x - 10, y)))
 
-        # Banner NEW BEST RUN
         if self._is_new_best:
-            banner = font_banner.render("★  NEW BEST RUN!  ★", True, _COLOR_GOLD)
-            self.screen.blit(banner, banner.get_rect(centerx=sw // 2,
-                                                      centery=start_y + len(stats_items) * 48 + 24))
+            banner = font_banner.render("* NEW BEST RUN! *", True, _COLOR_GOLD)
+            self.screen.blit(banner, banner.get_rect(centerx=sw // 2, centery=start_y + len(stats_items) * 48 + 24))
 
-        # Kotak best run
         if self._best_run is not None:
             _COLOR_BOX = (30, 30, 50)
             lines_best = [
@@ -735,10 +833,9 @@ class RunController:
             box_surf = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
             box_surf.fill((*_COLOR_BOX, 200))
             self.screen.blit(box_surf, (box_x, box_y))
-            pygame.draw.rect(self.screen, _COLOR_GOLD,
-                             (box_x, box_y, box_w, box_h), 1)
+            pygame.draw.rect(self.screen, _COLOR_GOLD, (box_x, box_y, box_w, box_h), 1)
 
-            title_s = font_best.render("🏆  BEST RUN", True, _COLOR_GOLD)
+            title_s = font_best.render("BEST RUN", True, _COLOR_GOLD)
             self.screen.blit(title_s, (box_x + 8, box_y + 6))
 
             row_y = box_y + 26

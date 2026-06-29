@@ -1,18 +1,15 @@
 """
 map_generator.py
 Generator struktur peta lantai acak untuk roguelike.
-
-Sistem 3 Act (Babak):
-  Act 1 (Lantai 1-2) : Musuh lemah, banyak node untuk eksplorasi
-  Act 2 (Lantai 3-4) : Musuh sedang
-  Act 3 (Lantai 5+)  : Musuh kuat / elite
+Sistem dibatasi maksimal 3 lantai saja (Tanpa Sistem Babak/Act).
+Setiap lantai memiliki tingkat keganasan kemunculan node yang meningkat.
 
 Layout tiap lantai:
   - Layer 0 (Start)   : 1 Node
   - Layer 1 (Path A)  : 2 Node bercabang
   - Layer 2 (Path B)  : 3 Node (lebih banyak pilihan)
   - Layer 3 (Path C)  : 2 Node konvergen
-  - Layer 4 (Boss)    : 1 Node Boss
+  - Layer 4 (Boss)    : 1 Node Boss akhir lantai
 """
 
 import random
@@ -22,36 +19,27 @@ SCREEN_WIDTH  = 1024
 SCREEN_HEIGHT = 576
 
 
-def get_act(floor_number: int) -> int:
-    """Tentukan babak berdasarkan nomor lantai."""
-    if floor_number <= 2:
-        return 1
-    elif floor_number <= 4:
-        return 2
-    else:
-        return 3
-
-
-def _node_pool_for_act(act: int) -> list:
+def _node_pool_for_floor(floor_number: int) -> list:
     """
-    Kembalikan bobot pilihan tipe node sesuai babak.
-    Act 1: lebih banyak REST & TREASURE (lebih santai)
-    Act 2: campuran
-    Act 3: lebih banyak BATTLE (keras)
+    Kembalikan bobot pilihan tipe node sesuai nomor lantai.
+    Semakin tinggi lantainya, node BATTLE (musuh) akan semakin mendominasi.
     """
-    if act == 1:
+    if floor_number == 1:
+        # Lantai 1
         return (
             [NodeType.BATTLE]   * 3 +
             [NodeType.TREASURE] * 3 +
             [NodeType.REST]     * 4
         )
-    elif act == 2:
+    elif floor_number == 2:
+        # Lantai 2: Tantangan mulai seimbang
         return (
             [NodeType.BATTLE]   * 5 +
             [NodeType.TREASURE] * 3 +
             [NodeType.REST]     * 2
         )
-    else:  # act 3
+    else:
+        # Lantai 3 (Terakhir)
         return (
             [NodeType.BATTLE]   * 7 +
             [NodeType.TREASURE] * 2 +
@@ -61,8 +49,8 @@ def _node_pool_for_act(act: int) -> list:
 
 def generate_floor(floor_number: int) -> FloorMap:
     """
-    Membuat struktur FloorMap dengan 5 layer dan lebih banyak node.
-
+    Membuat struktur FloorMap dengan 5 layer.
+    
     Layout (x-position spread dari kiri ke kanan):
       Layer 0: Start  (x=110)  - 1 node
       Layer 1: A      (x=280)  - 2 node
@@ -70,9 +58,7 @@ def generate_floor(floor_number: int) -> FloorMap:
       Layer 3: C      (x=620)  - 2 node
       Layer 4: Boss   (x=870)  - 1 node
     """
-    act  = get_act(floor_number)
-    pool = _node_pool_for_act(act)
-
+    pool = _node_pool_for_floor(floor_number)
     fid = f"f{floor_number}"
 
     # --- Layer 0: Start ---
