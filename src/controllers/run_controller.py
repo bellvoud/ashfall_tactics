@@ -162,7 +162,7 @@ class RunController:
         self.battle_renderer = BattleRenderer(screen)
 
         self.state             = RunState.MAIN_MENU
-        self.main_menu_options = ["Mulai Run Baru", "Keluar"]
+        self.main_menu_options = ["New Game", "Exit"]
         self.main_menu_index   = 0
 
         self.player       = None
@@ -316,7 +316,7 @@ class RunController:
 
             lines = [
                 ("BEST RUN", None),
-                ("Lantai",   str(self._best_run["floor_reached"])),
+                ("Floor",   str(self._best_run["floor_reached"])),
                 ("Kills",    str(self._best_run["enemies_defeated"])),
             ]
 
