@@ -1,4 +1,4 @@
-# RPG Battle Simulator (Roguelike) - OOP Capstone
+# Ashfall Tactics
 
 ## Struktur Folder
 
